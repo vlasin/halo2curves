@@ -1413,6 +1413,46 @@ impl UncompressedEncoding for G2Affine {
     }
 }
 
+impl crate::serde::SerdeObject for G2Affine {
+    fn from_raw_bytes_unchecked(bytes: &[u8]) -> Self {
+        debug_assert_eq!(bytes.len(), 96);
+        let bytes: &[u8; 96] = bytes.try_into().expect("invalid BLS12-381 G2 byte length");
+        Self::from_compressed_unchecked_le(bytes).unwrap()
+    }
+
+    fn from_raw_bytes(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; 96] = bytes.try_into().ok()?;
+        Option::<Self>::from(Self::from_compressed_le(bytes))
+    }
+
+    fn to_raw_bytes(&self) -> Vec<u8> {
+        self.to_compressed_le().to_vec()
+    }
+
+    fn read_raw_unchecked<R: std::io::Read>(reader: &mut R) -> Self {
+        let mut bytes = [0u8; 96];
+        reader
+            .read_exact(&mut bytes)
+            .expect("failed to read BLS12-381 G2 bytes");
+        Self::from_compressed_unchecked_le(&bytes).unwrap()
+    }
+
+    fn read_raw<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let mut bytes = [0u8; 96];
+        reader.read_exact(&mut bytes)?;
+        Option::<Self>::from(Self::from_compressed_le(&bytes)).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid BLS12-381 G2 encoding",
+            )
+        })
+    }
+
+    fn write_raw<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        writer.write_all(&self.to_compressed_le())
+    }
+}
+
 impl CurveExt for G2Projective {
     type ScalarExt = Scalar;
     type Base = Fp2;
@@ -1519,6 +1559,37 @@ impl CurveAffineExt for G2Affine {
     fn into_coordinates(self) -> (Self::Base, Self::Base) {
         (self.x, self.y)
     }
+}
+
+#[test]
+fn test_serde_object_roundtrip() {
+    use crate::serde::SerdeObject;
+
+    let points = [
+        G2Affine::identity(),
+        G2Affine::generator(),
+        G2Affine::from(G2Projective::generator() * Scalar::from(7)),
+    ];
+
+    for point in points {
+        let bytes = point.to_raw_bytes();
+
+        assert_eq!(bytes.len(), 96);
+        assert_eq!(bytes, point.to_compressed_le().to_vec());
+        assert_eq!(G2Affine::from_raw_bytes(&bytes), Some(point));
+
+        let mut buf = Vec::new();
+        point.write_raw(&mut buf).unwrap();
+        assert_eq!(buf, bytes);
+        assert_eq!(G2Affine::read_raw(&mut &buf[..]).unwrap(), point);
+        assert_eq!(G2Affine::read_raw_unchecked(&mut &buf[..]), point);
+    }
+
+    let bytes = G2Affine::generator().to_raw_bytes();
+    assert!(G2Affine::from_raw_bytes(&bytes[..95]).is_none());
+
+    let err = G2Affine::read_raw(&mut &bytes[..95]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
 }
 
 #[test]
